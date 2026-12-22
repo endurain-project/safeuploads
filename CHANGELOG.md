@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Breaking:** `ALLOWED_IMAGE_TYPES` allows HEIC by default, so `validate_image_file()` accepts `.heic` and `.heif` uploads. A host that cannot decode HEIC removes `image/heic` and `image/heif` from it.
 - **Breaking:** with `enable_content_analysis`, `content_scan_max_size` must also cover `max_pdf_size`. A configuration whose window is below 50 MB now fails validation with `content_scan_window_too_small`; lower `max_pdf_size` to the window or raise the window.
+- Updated the development and documentation dependencies to their latest versions, and the pinned GitHub Actions `setup-uv` (10.4.2), `upload-pages-artifact` (5.0.1) and `attest-action` (0.0.8).
+- Updated uv to 0.14.0.
 
 ## [4.0.1] - 2026-11-15
 

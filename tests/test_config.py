@@ -31,6 +31,7 @@ class TestSecurityLimits:
         assert limits.max_filename_length == 255
         assert limits.max_path_length == 1024
         assert limits.allow_nested_archives is False
+        assert limits.nested_archive_patterns is None
         assert limits.allow_symlinks is False
         assert limits.allow_absolute_paths is False
         assert limits.scan_zip_content is True
@@ -543,6 +544,37 @@ class TestNestedArchiveScanDependency:
         ]
 
 
+class TestNestedArchivePatterns:
+    """Patterns that cannot select an archive are errors."""
+
+    @pytest.mark.parametrize(
+        ("nested", "patterns", "expected"),
+        [
+            (True, None, []),
+            (False, None, []),
+            (True, ("a/*.zip", "b.zip"), []),
+            (
+                False,
+                ("*.zip",),
+                ["nested_patterns_require_nested_archives"],
+            ),
+            (True, (), ["empty_nested_archive_patterns"]),
+            (
+                True,
+                ("a/*.zip", "a\\*.zip"),
+                ["invalid_nested_archive_pattern"],
+            ),
+        ],
+    )
+    def test_patterns(self, nested, patterns, expected):
+        """Each invalid pattern setting yields its own error."""
+        errors = _errors_for(
+            allow_nested_archives=nested, nested_archive_patterns=patterns
+        )
+
+        assert [e.error_type for e in errors] == expected
+
+
 class TestLimitTypeValidation:
     """Wrongly typed limits are reported without raising."""
 
@@ -558,6 +590,11 @@ class TestLimitTypeValidation:
             ("zip_analysis_timeout", False),
             ("allow_symlinks", 1),
             ("enable_audit_logging", "yes"),
+            ("nested_archive_patterns", "*"),
+            ("nested_archive_patterns", ["*.zip"]),
+            ("nested_archive_patterns", ("*.zip", "")),
+            ("nested_archive_patterns", ("*.zip", 1)),
+            ("nested_archive_patterns", 1),
         ],
     )
     def test_wrong_type_is_reported(self, field, value):

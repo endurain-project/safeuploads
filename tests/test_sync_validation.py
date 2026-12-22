@@ -380,6 +380,18 @@ class TestSyncZipRejects:
             _run_sync(FileValidator(), "zip", "a.zip", _ZIP_TRAVERSAL)
         assert exc_info.value.error_code == ErrorCode.ZIP_DIRECTORY_TRAVERSAL
 
+    def test_only_selected_nested_archives_are_inspected(self):
+        """A threat raises only in an archive matching a pattern."""
+        validator = _make_validator(
+            allow_nested_archives=True,
+            nested_archive_patterns=("keep/*.zip",),
+        )
+        bad = _zip_of({"x.bin": b"data"})
+        _run_sync(validator, "zip", "a.zip", _zip_of({"b.zip": bad}))
+        with pytest.raises(ZipContentError) as exc_info:
+            _run_sync(validator, "zip", "a.zip", _zip_of({"keep/a.zip": bad}))
+        assert exc_info.value.error_code == ErrorCode.ZIP_CONTENT_THREAT
+
     def test_zip_bomb_raises(self):
         """A highly compressible entry raises ZipBombError."""
         validator = _make_validator(**_BOMB_LIMITS)

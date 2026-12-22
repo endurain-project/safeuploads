@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import logging
 import os
@@ -140,8 +141,8 @@ class ZipContentInspector(BaseInspector):
         """
         Inspect ZIP archive for potential security threats.
 
-        When ``allow_nested_archives`` is enabled, every nested ZIP
-        archive is then inspected as well (see
+        When ``allow_nested_archives`` is enabled, the nested ZIP
+        archives are then inspected as well (see
         ``inspect_nested_archives``).
 
         Args:
@@ -806,6 +807,11 @@ class ZipContentInspector(BaseInspector):
         archives with identical content are not a quine. An inner archive that
         cannot be read, parsed or fully inspected is rejected.
 
+        When ``nested_archive_patterns`` is set, a nested archive at
+        ``depth`` 0 whose name matches no pattern is logged and left
+        closed: its content is not checked and its entries are not
+        counted. Below that level every nested archive is inspected.
+
         Args:
             file_obj: Seekable file containing ZIP data.
             depth: Current nesting depth (0 = outermost).
@@ -989,10 +995,13 @@ class ZipContentInspector(BaseInspector):
                 continue
 
             entry_path = f"{path}/{entry.filename}" if path else entry.filename
+            selected = depth > 0 or self._is_selected(entry.filename)
             with tempfile.SpooledTemporaryFile(
                 max_size=limits.max_memory_buffer_size
             ) as inner:
-                if self._copy_nested_archive(zf, entry, entry_path, inner):
+                if self._copy_nested_archive(
+                    zf, entry, entry_path, inner, selected
+                ):
                     self._inspect_nested(
                         inner,
                         entry_path,
@@ -1002,22 +1011,41 @@ class ZipContentInspector(BaseInspector):
                         start_time,
                     )
 
+    def _is_selected(self, filename: str) -> bool:
+        """
+        Check if a nested archive of the outermost ZIP is to be opened.
+
+        Args:
+            filename: Entry name of the nested archive.
+
+        Returns:
+            True if no patterns are configured or the name, with
+            backslashes read as ``/``, matches one.
+        """
+        patterns = self.config.limits.nested_archive_patterns
+        if patterns is None:
+            return True
+        name = filename.replace("\\", "/")
+        return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
     def _copy_nested_archive(
         self,
         zf: zipfile.ZipFile,
         entry: zipfile.ZipInfo,
         path: str,
         dest: tempfile.SpooledTemporaryFile[bytes],
+        selected: bool,
     ) -> bool:
         """
-        Copy an entry into ``dest`` if it is a nested ZIP archive.
+        Copy an entry into ``dest`` if it is a nested ZIP to open.
 
         An entry is a nested ZIP archive when its extension is a
         recursable archive type or its content starts with a ZIP
         signature. The entry is read through its ``ZipInfo`` in
         ``chunk_size`` pieces, so duplicate names cannot select a
         different entry and no more than one chunk is held in
-        memory beyond the spooled file.
+        memory beyond the spooled file. A nested ZIP archive that is
+        not selected is logged and not read past its signature.
 
         Args:
             zf: Archive holding the entry.
@@ -1025,10 +1053,12 @@ class ZipContentInspector(BaseInspector):
             path: Nesting path of the entry, for messages.
             dest: Empty spooled file receiving the archive bytes;
                 left at offset 0 when the entry was copied.
+            selected: Whether the entry is opened if it is a nested
+                ZIP archive.
 
         Returns:
-            True if the entry is a nested ZIP archive and was
-            copied, False if it is not a ZIP archive.
+            True if the entry is a selected nested ZIP archive and
+            was copied, otherwise False.
 
         Raises:
             ZipContentError: If the entry cannot be read or its
@@ -1045,6 +1075,15 @@ class ZipContentInspector(BaseInspector):
                 ) not in self._recursable_exts and not (
                     matches_signature_prefix(chunk, self._zip_signatures)
                 ):
+                    return False
+
+                if not selected:
+                    logger.info(
+                        "Nested archive %r matches no"
+                        " nested_archive_patterns entry; left closed"
+                        " and not inspected",
+                        path,
+                    )
                     return False
 
                 size = 0

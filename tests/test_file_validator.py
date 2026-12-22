@@ -127,6 +127,25 @@ class TestFileValidatorInitialization:
         ]
 
     @pytest.mark.parametrize(
+        ("nested", "patterns"),
+        [
+            (False, ("*.zip",)),
+            (True, ()),
+            (True, "*.zip"),
+            (True, ("a\\*.zip",)),
+        ],
+    )
+    def test_invalid_nested_patterns_rejected(self, nested, patterns):
+        """Invalid nested archive patterns stop construction."""
+        config = FileSecurityConfig()
+        config.limits = SecurityLimits(
+            allow_nested_archives=nested, nested_archive_patterns=patterns
+        )
+
+        with pytest.raises(FileSecurityConfigurationError):
+            FileValidator(config=config)
+
+    @pytest.mark.parametrize(
         ("nested", "scan"), [(True, True), (False, False)]
     )
     def test_nested_scan_consistent_config_constructs(self, nested, scan):
@@ -2538,3 +2557,31 @@ class TestNestedArchivesEndToEnd:
             exc_info.value.error_code == ErrorCode.COMPRESSION_RATIO_EXCEEDED
         )
         assert "inner.zip: Excessive compression ratio" in str(exc_info.value)
+
+    async def test_unselected_archive_left_closed(self, mock_upload_file):
+        """Only nested archives matching a pattern are inspected."""
+        config = FileSecurityConfig()
+        config.limits = SecurityLimits(
+            allow_nested_archives=True,
+            nested_archive_patterns=("keep/*.zip",),
+        )
+        validator = FileValidator(config=config)
+        clean = _zip_with({"a.txt": b"hello"})
+        bad = _zip_with({"x.bin": b"data"})
+
+        await validator.validate_zip_file(
+            mock_upload_file(
+                filename="outer.zip",
+                content=_zip_with({"keep/a.zip": clean, "b.zip": bad}),
+            )
+        )
+        with pytest.raises(ZipContentError) as exc_info:
+            await validator.validate_zip_file(
+                mock_upload_file(
+                    filename="outer.zip",
+                    content=_zip_with({"keep/a.zip": bad, "b.zip": clean}),
+                )
+            )
+
+        assert exc_info.value.error_code == ErrorCode.ZIP_CONTENT_THREAT
+        assert "keep/a.zip: " in str(exc_info.value)

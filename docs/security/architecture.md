@@ -54,7 +54,7 @@ safeuploads/
 | `XmlSecurityValidator` | Parses XML with `defusedxml`, blocking DTDs and external entities (raises `XmlSecurityError`). |
 | `FitSecurityValidator` | Checks the FIT container: headers, header CRC, data size, CRC-16 per section, and that the sections cover the file exactly. |
 | `ImageDimensionValidator` | Reads width and height from the PNG IHDR chunk, the first JPEG frame header (SOF), the first WebP chunk (VP8, VP8L or VP8X canvas) or the HEIC primary item's `ispe` property without decoding pixels, and rejects an image whose pixel count exceeds `max_image_pixels` (raises `ImageDimensionError`). For HEIC, every `ispe` in the file is checked, and a grid's descriptor and tiles must match its `ispe`. A missing or malformed dimension header raises `FileSignatureError` with `IMAGE_INVALID_STRUCTURE`. |
-| `ZipContentInspector` | Iterates ZIP entries checking for traversal, executables, scripts, symlinks, and recursive structures, and runs the top-level Unicode, Windows reserved-name and blocked-extension checks on each entry name. With `allow_nested_archives`, inspects every inner ZIP like the top level. |
+| `ZipContentInspector` | Iterates ZIP entries checking for traversal, executables, scripts, symlinks, and recursive structures, and runs the top-level Unicode, Windows reserved-name and blocked-extension checks on each entry name. With `allow_nested_archives`, inspects every inner ZIP like the top level, or only those of the outermost ZIP that match `nested_archive_patterns` when it is set. |
 | `GzipContentInspector` | Streams gzip decompression, checking ratio and size progressively. |
 | `PdfContentInspector` | Tokenizes the whole PDF and verifies the structure readers rely on (header, trailing `startxref` and `%%EOF`, every cross-reference entry, every stream `/Length`, every object stream offset), so no reader parses an object the scan did not see. Rejects encryption, names in `BLOCKED_PDF_NAMES` after `#xx` decoding (including inside object streams), external stream data, unsupported filters and Flate output past `max_pdf_uncompressed_size` or `max_compression_ratio` (raises `PdfSecurityError`). |
 | `ContentSecurityInspector` | Scans raw bytes for structurally verified executable headers, web shells, and polyglot patterns (image, activity and PDF uploads; polyglot signatures for image and activity only). |
@@ -223,6 +223,8 @@ UploadFile
 │            top level (steps │
 │            7 and 8), if     │
 │            nested allowed   │
+│            and selected by  │
+│            the patterns     │
 └─────────────┬───────────────┘
               │
               ▼
@@ -440,7 +442,7 @@ UploadFile (.pdf)
 | Signature check | First 4-12 bytes depending on format | Minimal |
 | Compression validation | ZIP central directory, local headers and data descriptors | Metadata; entries with a data descriptor are inflated in `chunk_size` chunks |
 | ZIP content inspection | Per-entry read for binary/text scan | First 512 bytes per entry |
-| Nested ZIP inspection | Each inner ZIP streamed to a spooled temp file | `chunk_size` at a time; one spooled file (up to `max_memory_buffer_size`) per nesting level |
+| Nested ZIP inspection | Each inner ZIP streamed to a spooled temp file; only the signature bytes of one left closed by `nested_archive_patterns` | `chunk_size` at a time; one spooled file (up to `max_memory_buffer_size`) per nesting level |
 | Gzip inspection | Chunked streaming decompression | `chunk_size` at a time |
 | XML validation | Chunked feed to `defusedxml`'s parser, no element tree built | `chunk_size` at a time |
 | FIT validation | Chunked CRC-16 over each section | `chunk_size` at a time |

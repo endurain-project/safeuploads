@@ -110,6 +110,16 @@ class SecurityLimits:
         max_number_files_same_type: Maximum number of files
             sharing the same extension inside a ZIP.
         allow_nested_archives: Whether nested archives are permitted.
+        nested_archive_patterns: Glob patterns selecting which nested
+            archives of the outermost ZIP are opened and inspected;
+            None inspects all of them. An archive matching no
+            pattern is accepted without its content being checked,
+            so it must not be opened, extracted or served. The full
+            entry name, with backslashes read as "/", is matched
+            with ``fnmatch.fnmatchcase``: case-sensitive, and "*"
+            also matches "/". Everything nested inside a selected
+            archive is inspected whatever its name. Requires
+            ``allow_nested_archives``.
         allow_symlinks: Whether symbolic links are permitted.
         allow_absolute_paths: Whether absolute paths are permitted.
         scan_zip_content: Whether deep content inspection is enabled.
@@ -173,6 +183,8 @@ class SecurityLimits:
     max_number_files_same_type: int = 1000
     # Whether to allow nested archive files
     allow_nested_archives: bool = False
+    # Nested archives of the outermost ZIP to open; None opens all
+    nested_archive_patterns: tuple[str, ...] | None = None
     # Whether to allow symbolic links in ZIP
     allow_symlinks: bool = False
     # Whether to allow absolute paths in ZIP
@@ -628,8 +640,9 @@ class FileSecurityConfig:
         Validate that every limit holds a value of its declared type.
 
         Integer fields must be ``int`` (not ``bool``), float
-        fields accept ``int`` or ``float`` (not ``bool``) and
-        boolean fields must be ``bool``.
+        fields accept ``int`` or ``float`` (not ``bool``),
+        boolean fields must be ``bool`` and pattern fields must be
+        None or a tuple of non-empty strings.
 
         Args:
             limits: Security limits to validate.
@@ -649,6 +662,14 @@ class FileSecurityConfig:
                     value, bool
                 )
                 expected = "an int or float"
+            elif limit.type == tuple[str, ...] | None:
+                # A plain str is refused: iterating it would give
+                # one pattern per character
+                valid = value is None or (
+                    isinstance(value, tuple)
+                    and all(isinstance(item, str) and item for item in value)
+                )
+                expected = "None or a tuple of non-empty strings"
             else:
                 valid = isinstance(value, int) and not isinstance(value, bool)
                 expected = "an int"
@@ -1378,6 +1399,57 @@ class FileSecurityConfig:
                     ),
                 )
             )
+
+        patterns = limits.nested_archive_patterns
+        if patterns is not None and not limits.allow_nested_archives:
+            errors.append(
+                _config_error(
+                    "nested_patterns_require_nested_archives",
+                    (
+                        "nested_archive_patterns requires"
+                        " allow_nested_archives; every nested archive"
+                        " is rejected without it"
+                    ),
+                    "compression",
+                    (
+                        "Enable allow_nested_archives or set"
+                        " nested_archive_patterns to None"
+                    ),
+                )
+            )
+
+        if patterns == ():
+            errors.append(
+                _config_error(
+                    "empty_nested_archive_patterns",
+                    (
+                        "nested_archive_patterns is empty; no nested"
+                        " archive would be inspected"
+                    ),
+                    "compression",
+                    (
+                        "List the nested archives to inspect, or use"
+                        " None to inspect all of them"
+                    ),
+                )
+            )
+
+        # Entry names are matched with "/" separators, so a pattern
+        # with a backslash would leave its archives uninspected
+        for pattern in patterns or ():
+            if "\\" in pattern:
+                errors.append(
+                    _config_error(
+                        "invalid_nested_archive_pattern",
+                        (
+                            f"Pattern {pattern!r} in"
+                            " nested_archive_patterns contains a"
+                            " backslash and can never match"
+                        ),
+                        "compression",
+                        "Use '/' as the path separator",
+                    )
+                )
 
         return errors
 

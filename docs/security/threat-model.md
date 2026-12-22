@@ -206,7 +206,22 @@ single-level content inspection.
   size and ratio checks of `CompressionSecurityValidator` and
   the entry and structure checks of `ZipContentInspector`, plus
   the depth, count and ancestor hash checks above.
-- An inner archive that is larger than
+- `nested_archive_patterns` (default `None`: inspect all) limits
+  this to the nested archives of the outermost ZIP whose entry
+  name matches a pattern. **Archives left closed are not
+  vetted:** they get only the checks every entry of the
+  outermost ZIP gets (name, extension, symlink, size, ratio,
+  layout and the scan of the first bytes), so an accepted upload
+  may carry an executable, a ZIP bomb or a corrupt archive inside
+  one. Their entries do not count towards
+  `max_total_entries_recursive`, and each is logged at `INFO`
+  with its escaped name. Everything nested inside a selected
+  archive is inspected whatever its name. The integration
+  checklist states what a host that sets patterns must do.
+- Patterns set while `allow_nested_archives=False`, an empty
+  tuple, a value that is not a tuple of non-empty strings and a
+  pattern containing a backslash are rejected at construction.
+- An inner archive that is opened and is larger than
   `max_individual_file_size` (`FILE_TOO_LARGE`), cannot be read,
   is corrupt (`ZIP_CORRUPT`) or cannot be inspected is rejected,
   not skipped. Threats name the nesting path (entry names joined
@@ -269,7 +284,8 @@ writes hidden files.
 - This check runs after the size and ratio limits, so inflation
   is bounded by them, and it raises `ZIP_INVALID_STRUCTURE`.
 - With `allow_nested_archives=True`, nested archives get the
-  same layout check as the top level.
+  same layout check as the top level, except those
+  `nested_archive_patterns` leaves closed.
 
 ---
 

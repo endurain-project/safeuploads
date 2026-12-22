@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.0.0] - 2026-11-20
+## [5.0.0] - 2026-12-22
 
 ### Added
 
@@ -18,9 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Flate output of all streams together over the new `SecurityLimits.max_pdf_uncompressed_size` (default 200 MB) or `max_compression_ratio` times the file size.
 - `PdfSecurityError`, exported from `safeuploads`: a `FileValidationError` raised with the new `ErrorCode.PDF_INVALID_STRUCTURE` (default), `PDF_ENCRYPTED`, `PDF_ACTIVE_CONTENT` or `PDF_STREAM_BOMB`.
 - Configuration validation reports an empty `BLOCKED_PDF_NAMES` (`empty_blocked_pdf_names`), an entry that is not a bare printable ASCII PDF name (`invalid_pdf_name`), and a `max_pdf_size` (`invalid_size_limit`) or `max_pdf_uncompressed_size` (`invalid_uncompressed_size`) of 0 or less.
-
 - HEIC image support. `FileSignatureValidator` accepts an ISOBMFF file whose opening `ftyp` box names `heic` or `heix` (HEVC still images) as its major or a compatible brand; AVIF, HEIF image sequences, MP4 and other ISO media are still rejected. `ALLOWED_IMAGE_TYPES` maps `image/heic` and `image/heif` (what libmagic reports when the major brand is `mif1`) to `.heic` and `.heif`.
 - `ImageDimensionValidator` reads HEIC dimensions from the primary item's `ispe` property without decoding, and checks every `ispe` in the file against `max_image_pixels`. A grid's descriptor, read from the location `iloc` gives, must declare the grid's `ispe` size, and its tiles must be HEVC images of one size that cover it exactly. A HEIC whose item structure is missing, malformed or uses another codec as its primary image raises `FileSignatureError` with `IMAGE_INVALID_STRUCTURE`.
+- `SecurityLimits.nested_archive_patterns` (default `None`: inspect every nested archive, as before). With `allow_nested_archives=True`, a tuple of glob patterns limits inspection to the nested archives of the outermost ZIP whose full entry name, with `\` read as `/`, matches one under `fnmatch.fnmatchcase` (case-sensitive, `*` also matches `/`). Any other nested archive keeps the outer entry checks, is logged and is accepted **without its content being inspected**, so a host that sets patterns must open only archives matching them and never extract or serve the others. Everything nested inside a selected archive is inspected.
+- Configuration validation reports `nested_archive_patterns` set without `allow_nested_archives` (`nested_patterns_require_nested_archives`), an empty tuple (`empty_nested_archive_patterns`), a pattern containing a backslash (`invalid_nested_archive_pattern`), and a value that is not a tuple of non-empty strings (`invalid_limit_type`).
 
 ### Changed
 

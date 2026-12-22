@@ -59,13 +59,27 @@ that addresses it.
   raises `FileSecurityConfigurationError` otherwise), and every
   inner ZIP is inspected like the top level; one that is
   oversized, corrupt or uninspectable is rejected.
+- [ ] `nested_archive_patterns` left `None` unless your
+  application reads only some nested archives. When set, a
+  nested archive of the uploaded ZIP that matches no pattern is
+  accepted **without being inspected**, so:
+    - open only nested archives selected by the same patterns
+      with the same matching: `fnmatch.fnmatchcase(name, pattern)`
+      on the full entry name with `\` replaced by `/`. It is
+      case-sensitive and `*` also matches `/`. Do not use
+      `fnmatch.fnmatch` or `glob`, which match differently.
+    - never extract, serve or forward the other nested archives,
+      or the uploaded ZIP that contains them. An archive is
+      recognised by content as well as by name, so an entry such
+      as `x.dat` may be one.
 - [ ] `ALLOWED_*_TYPES` reviewed and narrowed to the MIME types
   your application accepts and the extensions each may carry.
 - [ ] `FileSecurityConfigurationError` from the `FileValidator`
   constructor handled at startup: it is raised for any
   error-severity configuration issue (a removed
   `ALLOWED_*_MIMES` or `ALLOWED_*_EXTENSIONS` setting, invalid
-  limit types, non-positive limits, an empty allowed-types
+  limit types, non-positive limits, invalid
+  `nested_archive_patterns`, an empty allowed-types
   mapping, a MIME
   type with no extensions, empty or uppercase extension entries,
   empty block lists or reserved names, reserved names that are

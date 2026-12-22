@@ -2836,3 +2836,208 @@ class TestUnparsableArchivesAreCorrupt:
         outer = _build_zip({"inner.zip": _build_zip({"café.txt": b"hello"})})
 
         _nested_inspector().inspect_zip_content(io.BytesIO(outer))
+
+
+_BAD_ZIP = _build_zip({"x.bin": b"data"})
+_CLEAN_ZIP = _build_zip({"a.txt": b"hello"})
+_FAKE_ZIP = b"PK\x03\x04" + b"\x00" * 64
+
+
+def _selecting_inspector(
+    patterns: tuple[str, ...] | None = ("keep/*.zip",), **limits
+) -> ZipContentInspector:
+    """
+    Build an inspector that opens only the matching nested archives.
+
+    Args:
+        patterns: Value of ``nested_archive_patterns``.
+        **limits: Other SecurityLimits overrides.
+
+    Returns:
+        Inspector with nested archives allowed.
+    """
+    config = FileSecurityConfig()
+    config.limits = SecurityLimits(
+        allow_nested_archives=True,
+        nested_archive_patterns=patterns,
+        **limits,
+    )
+    return ZipContentInspector(config)
+
+
+def _rejection(
+    inspector: ZipContentInspector, entries: dict[str, bytes]
+) -> ZipContentError:
+    """
+    Return the error an archive with the given entries raises.
+
+    Args:
+        inspector: Inspector to run.
+        entries: Entries of the outermost archive.
+
+    Returns:
+        The raised ZipContentError.
+    """
+    with pytest.raises(ZipContentError) as exc_info:
+        inspector.inspect_zip_content(io.BytesIO(_build_zip(entries)))
+    return exc_info.value
+
+
+def _accept(inspector: ZipContentInspector, entries: dict[str, bytes]) -> None:
+    """
+    Inspect an archive with the given entries, which must pass.
+
+    Args:
+        inspector: Inspector to run.
+        entries: Entries of the outermost archive.
+    """
+    inspector.inspect_zip_content(io.BytesIO(_build_zip(entries)))
+
+
+class TestNestedArchivePatterns:
+    """Only nested archives matching a pattern are opened."""
+
+    def test_unselected_archive_is_left_closed(self):
+        """A bad archive the patterns do not select is accepted."""
+        _accept(
+            _selecting_inspector(),
+            {"keep/a.zip": _CLEAN_ZIP, "other/b.zip": _BAD_ZIP},
+        )
+
+    def test_selected_archive_is_inspected(self):
+        """A threat in a selected archive names its nesting path."""
+        err = _rejection(_selecting_inspector(), {"keep/a.zip": _BAD_ZIP})
+        assert err.error_code == ErrorCode.ZIP_CONTENT_THREAT
+        assert "keep/a.zip: " in str(err)
+        assert "x.bin" in str(err)
+
+    def test_any_pattern_selects(self):
+        """An archive matching the second of two patterns is opened."""
+        inspector = _selecting_inspector(("none.zip", "keep/*.zip"))
+        err = _rejection(inspector, {"keep/a.zip": _BAD_ZIP})
+        assert err.error_code == ErrorCode.ZIP_CONTENT_THREAT
+
+    def test_star_matches_path_separator(self):
+        """``*`` also selects archives in deeper directories."""
+        err = _rejection(
+            _selecting_inspector(), {"keep/deep/er/a.zip": _BAD_ZIP}
+        )
+        assert "keep/deep/er/a.zip: " in str(err)
+
+    def test_patterns_do_not_apply_below_outermost_level(self):
+        """Everything nested in a selected archive is inspected."""
+        selected = _build_zip({"deep/b.zip": _BAD_ZIP})
+        err = _rejection(_selecting_inspector(), {"keep/a.zip": selected})
+        assert err.error_code == ErrorCode.ZIP_CONTENT_THREAT
+        assert "keep/a.zip/deep/b.zip: " in str(err)
+
+    def test_no_patterns_inspects_every_archive(self):
+        """Without patterns the unselected archive is rejected."""
+        err = _rejection(
+            _selecting_inspector(None),
+            {"keep/a.zip": _CLEAN_ZIP, "other/b.zip": _BAD_ZIP},
+        )
+        assert err.error_code == ErrorCode.ZIP_CONTENT_THREAT
+        assert "other/b.zip: " in str(err)
+
+    @pytest.mark.parametrize("name", ["other/b.zip", "other/b.dat"])
+    def test_corrupt_archive(self, name):
+        """A corrupt archive is only accepted when left closed."""
+        entries = {name: _FAKE_ZIP}
+        _accept(_selecting_inspector(), entries)
+        err = _rejection(_selecting_inspector((name,)), entries)
+        assert err.error_code == ErrorCode.ZIP_CORRUPT
+
+    def test_archive_found_by_signature(self):
+        """The patterns also decide for a ZIP under another name."""
+        entries = {"x.dat": _BAD_ZIP}
+        _accept(_selecting_inspector(), entries)
+        err = _rejection(_selecting_inspector(("x.dat",)), entries)
+        assert "x.dat: " in str(err)
+
+    def test_unselected_archive_is_not_read_in_full(self):
+        """Damage past the scanned start of a closed archive is unseen."""
+        inner = _build_zip({"a.txt": b"A" * 20_000})
+        data = _build_zip({"b.zip": inner}).replace(
+            b"A" * 20_000, b"A" * 10_000 + b"B" + b"A" * 9_999
+        )
+        _selecting_inspector().inspect_zip_content(io.BytesIO(data))
+        with pytest.raises(ZipContentError) as exc_info:
+            _selecting_inspector(("b.zip",)).inspect_zip_content(
+                io.BytesIO(data)
+            )
+        assert "could not be read: 'b.zip'" in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        ("name", "content", "code"),
+        [
+            ("../b.zip", _CLEAN_ZIP, ErrorCode.ZIP_DIRECTORY_TRAVERSAL),
+            ("/b.zip", _CLEAN_ZIP, ErrorCode.ZIP_ABSOLUTE_PATH),
+            ("other/b.jar", _CLEAN_ZIP, ErrorCode.ZIP_CONTENT_THREAT),
+            ("other/b.zip", b"MZ" + _CLEAN_ZIP, ErrorCode.ZIP_CONTENT_THREAT),
+        ],
+    )
+    def test_unselected_archive_keeps_outer_checks(self, name, content, code):
+        """Name and first-bytes checks apply to closed archives."""
+        err = _rejection(_selecting_inspector(), {name: content})
+        assert err.error_code == code
+
+    def test_selected_zip_bomb_rejected(self):
+        """A selected archive over the ratio limit is a bomb."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("zeros.dat", b"\x00" * (2 * 1024 * 1024))
+        data = _build_zip({"keep/a.zip": buf.getvalue()})
+        with pytest.raises(ZipBombError) as exc_info:
+            _selecting_inspector().inspect_zip_content(io.BytesIO(data))
+        assert (
+            exc_info.value.error_code == ErrorCode.COMPRESSION_RATIO_EXCEEDED
+        )
+
+    def test_selected_quine_rejected(self):
+        """A selected archive equal to an ancestor is a quine."""
+        data = _build_zip({"keep/a.zip": _CLEAN_ZIP})
+        with pytest.raises(ZipContentError) as exc_info:
+            _selecting_inspector().inspect_nested_archives(
+                io.BytesIO(data),
+                seen_hashes={hashlib.sha256(_CLEAN_ZIP).hexdigest()},
+            )
+        assert exc_info.value.error_code == ErrorCode.ZIP_QUINE_DETECTED
+
+    def test_only_opened_archives_count_towards_entry_limit(self):
+        """Entries of a closed archive are not in the recursive count."""
+        inspector = _selecting_inspector(max_total_entries_recursive=10)
+        many = _build_zip({f"{i}.txt": b"x" for i in range(10)})
+        _accept(inspector, {"other/b.zip": many})
+        err = _rejection(inspector, {"keep/a.zip": many})
+        assert err.error_code == ErrorCode.ZIP_COMPLEXITY_ATTACK
+
+    def test_matching_is_case_sensitive(self):
+        """A name differing only in case is not selected."""
+        _accept(_selecting_inspector(), {"Keep/a.zip": _BAD_ZIP})
+
+    def test_backslash_in_name_matches_slash(self):
+        """A name using ``\\`` as separator is selected."""
+        err = _rejection(_selecting_inspector(), {"keep\\a.zip": _BAD_ZIP})
+        assert err.error_code == ErrorCode.ZIP_CONTENT_THREAT
+
+    def test_closed_archives_are_logged(self, caplog):
+        """Each closed archive is logged once with its name escaped."""
+        data = _build_zip(
+            {
+                "keep/a.zip": _CLEAN_ZIP,
+                "b\nFORGED.zip": _CLEAN_ZIP,
+                "note.txt": b"hello",
+            }
+        )
+        caplog.set_level("INFO", logger=zip_inspector.__name__)
+        # The name check would reject the newline before this step
+        _selecting_inspector().inspect_nested_archives(io.BytesIO(data))
+        messages = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == zip_inspector.__name__ and r.levelname == "INFO"
+        ]
+        assert len(messages) == 1
+        assert "'b\\nFORGED.zip'" in messages[0]
+        assert "\n" not in messages[0]
